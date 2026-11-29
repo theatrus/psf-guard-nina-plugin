@@ -72,7 +72,7 @@ public sealed class OptionsButtonStyleTests
             [
                 "PairCommand", "ResetPairingCommand", "TestConnectionCommand", "StartQueuedUploadsCommand", "RetryBlockedCommand",
                 "ReconcileCommand", "PushAllCommand", "PullMergedCatalogCommand", "PushPlanningCommand",
-                "PullPlanningCommand", "PushGradesCommand", "PullGradesCommand", "ApplyPreviewCommand",
+                "RefreshProjectsCommand", "MoveProjectCommand", "PullPlanningCommand", "PushGradesCommand", "PullGradesCommand", "ApplyPreviewCommand",
                 "ForgetPreviewCommand", "RetryRefusedUploadsCommand", "ForgetRefusedUploadsCommand",
             ];
             var command = new TestCommand();

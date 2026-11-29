@@ -297,6 +297,26 @@
         </StackPanel>
       </GroupBox>
 
+      <GroupBox Header="Move a Target Scheduler project" Style="{StaticResource SectionStyle}">
+        <StackPanel>
+          <TextBlock TextWrapping="Wrap" Margin="0,0,0,6">
+            <Run Text="Destination profile:" /> <Run Text="{Binding MoveDestinationName, Mode=OneWay}" FontWeight="SemiBold" />
+          </TextBlock>
+          <TextBlock TextWrapping="Wrap" Margin="0,0,0,8"
+            Text="When Target Scheduler is idle, choose a project from another profile. Its targets, exposure plans and history move together. Future pulls keep it here." />
+          <ComboBox ItemsSource="{Binding ProjectsToMove}" SelectedItem="{Binding SelectedProjectToMove}"
+            DisplayMemberPath="Label" AutomationProperties.Name="Project and source profile" Margin="0,0,0,8" />
+          <WrapPanel>
+            <Button Command="{Binding RefreshProjectsCommand}" Style="{StaticResource ActionStyle}">
+              <TextBlock Text="List projects" Style="{StaticResource ActionLabelStyle}" />
+            </Button>
+            <Button Command="{Binding MoveProjectCommand}" Style="{StaticResource ActionStyle}">
+              <TextBlock Text="Move to this profile" Style="{StaticResource ActionLabelStyle}" />
+            </Button>
+          </WrapPanel>
+        </StackPanel>
+      </GroupBox>
+
       <GroupBox Header="Activity" Style="{StaticResource SectionStyle}">
         <Grid>
           <Grid.RowDefinitions>
