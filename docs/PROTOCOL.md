@@ -307,7 +307,17 @@ rows as follows:
   between pulls does not move a project. A row an older plugin wrote with the
   waiting ID moves to the running profile.
 
-Rows with any other profile ID are written as they arrive.
+When a waiting plan references a template explicitly assigned to another
+profile, Sync keeps the source template and uses an identical template in the
+plan's profile, or creates a copy there. Existing installations repair the
+reference the next time they pull that plan.
+
+Explicit profile IDs otherwise apply as received unless the user moved the
+project in Sync settings. The local catalog records that choice by project
+row ID and GUID. Both planning and merge pulls use it for the project, its
+plans and incoming images. A move also updates the profile on existing images
+and target flat history. Target, plan and image IDs stay stable. The local
+placement table is outside the catalog bundle.
 
 A server that may send waiting rows advertises `waiting_profile_v1`. It sends
 them as they are only to a plugin that lists `waiting_profile_v1` in

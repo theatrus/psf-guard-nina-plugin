@@ -283,6 +283,12 @@ public sealed partial class PsfGuardPlugin : PluginBase, INotifyPropertyChanged,
                 },
                 "Pulling planning rows from PSF Guard..."),
             CanUseCatalogSync);
+        RefreshProjectsCommand = CreateManualCommand(
+            () => RunCommandAsync(RefreshProjectsAsync, "Reading Target Scheduler projects..."),
+            () => HasTargetSchedulerDatabase(TargetSchedulerDatabase));
+        MoveProjectCommand = CreateManualCommand(
+            () => RunCommandAsync(MoveProjectAsync, "Moving the selected project..."),
+            () => SelectedProjectToMove is not null && listedDestination == ProjectDestination());
         PullGradesCommand = CreateManualCommand(
             () => RunCommandAsync(
                 async token =>
@@ -431,6 +437,7 @@ public sealed partial class PsfGuardPlugin : PluginBase, INotifyPropertyChanged,
                     StringComparison.OrdinalIgnoreCase))
             {
                 SetPendingPreview(null);
+                ClearProjectList();
             }
 
             settings.TargetSchedulerDatabase = value;
@@ -1196,6 +1203,7 @@ public sealed partial class PsfGuardPlugin : PluginBase, INotifyPropertyChanged,
 
     private void ProfileServiceProfileChanged(object? sender, EventArgs args)
     {
+        ClearProjectList();
         SetPendingPreview(null);
         ClearPairingCode();
         settings.EnsurePairingMetadata();

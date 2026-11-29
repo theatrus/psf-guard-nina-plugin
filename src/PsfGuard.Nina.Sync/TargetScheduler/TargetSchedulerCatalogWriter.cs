@@ -5,7 +5,7 @@ using PsfGuard.Nina.Sync.Protocol;
 
 namespace PsfGuard.Nina.Sync.TargetScheduler;
 
-public sealed class TargetSchedulerCatalogWriter
+public sealed partial class TargetSchedulerCatalogWriter
 {
     // The native busy wait ignores SQLiteConnection.Cancel, so keep each attempt
     // short and enforce the full contention window in the cancellable outer loop.
@@ -128,8 +128,8 @@ public sealed class TargetSchedulerCatalogWriter
             cancellationToken);
     }
 
-    private async Task<ApplyResult> RunSerializedAsync(
-        Func<ApplyResult> apply,
+    private async Task<T> RunSerializedAsync<T>(
+        Func<T> apply,
         CancellationToken cancellationToken)
     {
         var gate = ApplyGates.GetOrAdd(databasePath, static _ => new SemaphoreSlim(1, 1));
@@ -449,6 +449,7 @@ public sealed class TargetSchedulerCatalogWriter
                 .ToHashSet(StringComparer.Ordinal),
             templateMap,
             cancellationToken);
+        var placedProjects = ReadPlacedProjects(connection, transaction);
         var projectMap = UpsertGuidTable(
             connection,
             transaction,
@@ -459,7 +460,7 @@ public sealed class TargetSchedulerCatalogWriter
             runningProfile,
             null,
             result,
-            cancellationToken);
+            cancellationToken, placedProjects);
         UpsertRuleWeights(
             connection,
             transaction,
@@ -478,6 +479,20 @@ public sealed class TargetSchedulerCatalogWriter
             null,
             result,
             cancellationToken);
+        var placedTargets = new Dictionary<long, string>();
+        if (placedProjects.Count > 0)
+        {
+            foreach (var target in RowsByColumn(bundle.Tables["target"]))
+            {
+                if (WholeNumber(DatabaseValue(target, "projectId")) is long sourceProject
+                    && projectMap.TryGetValue(sourceProject, out var project)
+                    && placedProjects.TryGetValue(project, out var profile)
+                    && targetMap.TryGetValue(RequiredInteger(target, "Id"), out var targetId))
+                {
+                    placedTargets[targetId] = profile;
+                }
+            }
+        }
         var exposurePlanMap = UpsertGuidTable(
             connection,
             transaction,
@@ -491,9 +506,9 @@ public sealed class TargetSchedulerCatalogWriter
             runningProfile,
             waitingTemplates,
             result,
-            cancellationToken);
+            cancellationToken, placedTargets);
 
-        return new PlanningMaps(projectMap, targetMap, exposurePlanMap);
+        return new PlanningMaps(projectMap, targetMap, exposurePlanMap, placedProjects);
     }
 
     private static Dictionary<long, long> UpsertAcquiredImages(
@@ -567,7 +582,13 @@ public sealed class TargetSchedulerCatalogWriter
             RemapOptionalForeignKey(values, "exposureId", maps.ExposurePlans);
             AddExposurePlan(affectedExposurePlans, DatabaseValue(values, "exposureId"));
             var destination = destinations.GetValueOrDefault(guid);
-            if (WaitsForProfile(values))
+            if (WholeNumber(values.GetValueOrDefault("projectId")) is long parentId
+                && maps.PlacedProjects.TryGetValue(parentId, out var placedProfile)
+                && values.ContainsKey(ProfileColumn))
+            {
+                values[ProfileColumn] = placedProfile;
+            }
+            else if (WaitsForProfile(values))
             {
                 // An image keeps a real profile it has, else takes its project's.
                 var profile = destination is not null && !WaitsForProfile(destination.Values)
@@ -721,8 +742,10 @@ public sealed class TargetSchedulerCatalogWriter
         string? runningProfile,
         WaitingTemplates? waitingTemplates,
         MutableApplyResult result,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<long, string>? placements = null)
     {
+        var profileTemplates = new ProfileTemplates();
         ValidatePlanningTable(tableName);
         EnsureRequiredColumns(table, "Id", "guid");
         var destinationColumns = ReadColumnNames(connection, transaction, tableName);
@@ -811,7 +834,16 @@ public sealed class TargetSchedulerCatalogWriter
                 continue;
             }
 
+            long? placementKey = tableName == "project" && matches.Count == 1
+                ? matches[0] : WholeNumber(values.GetValueOrDefault("targetId"));
+            var placedProfile = placementKey.HasValue ? placements?.GetValueOrDefault(placementKey.Value) : null;
+            if (placedProfile is not null)
+            {
+                values[ProfileColumn] = placedProfile;
+            }
             var waitingForProfile = WaitsForProfile(values);
+            var templatesForPlan = tableName == "exposureplan" && (placedProfile is not null || waitingForProfile)
+                ? profileTemplates : null;
             if (waitingForProfile && waitingTemplates is not null && tableName == "exposuretemplate")
             {
                 // Even a known GUID may be used by plans in several profiles.
@@ -863,8 +895,9 @@ public sealed class TargetSchedulerCatalogWriter
                         : current.GetValueOrDefault(ProfileColumn);
                 }
 
-                if (!TryPlaceDeferredTemplate(
-                    connection, transaction, values, deferredTemplate, waitingTemplates, result))
+                if (!TryPlacePlanTemplate(
+                    connection, transaction, values, deferredTemplate, waitingTemplates, result,
+                    templatesForPlan))
                 {
                     result.Skipped++;
                     continue;
@@ -902,8 +935,9 @@ public sealed class TargetSchedulerCatalogWriter
                     values[ProfileColumn] = profile;
                 }
 
-                if (!TryPlaceDeferredTemplate(
-                    connection, transaction, values, deferredTemplate, waitingTemplates, result))
+                if (!TryPlacePlanTemplate(
+                    connection, transaction, values, deferredTemplate, waitingTemplates, result,
+                    templatesForPlan))
                 {
                     result.Skipped++;
                     continue;
@@ -1953,18 +1987,19 @@ public sealed class TargetSchedulerCatalogWriter
     }
 
     /// <summary>
-    /// Points a plan at its waiting template, placed in the plan's profile.
+    /// Resolves either a waiting template or an explicitly profiled template in the plan's final profile.
     /// False when the plan has no profile to place it in.
     /// </summary>
-    private static bool TryPlaceDeferredTemplate(
+    private static bool TryPlacePlanTemplate(
         SQLiteConnection connection,
         SQLiteTransaction transaction,
         Dictionary<string, object?> values,
         long? deferredTemplate,
         WaitingTemplates? waitingTemplates,
-        MutableApplyResult result)
+        MutableApplyResult result,
+        ProfileTemplates? profileTemplates)
     {
-        if (deferredTemplate is not { } template || waitingTemplates is null)
+        if (deferredTemplate is null && profileTemplates is null)
         {
             return true;
         }
@@ -1976,12 +2011,14 @@ public sealed class TargetSchedulerCatalogWriter
             return false;
         }
 
-        values[TemplateColumn] = waitingTemplates.Place(
-            connection,
-            transaction,
-            template,
-            planProfile,
-            result);
+        if (deferredTemplate is long template)
+        {
+            values[TemplateColumn] = waitingTemplates!.Place(connection, transaction, template, planProfile, result);
+        }
+        else if (WholeNumber(values.GetValueOrDefault(TemplateColumn)) is long existing)
+        {
+            values[TemplateColumn] = profileTemplates!.InProfile(connection, transaction, existing, planProfile, result);
+        }
         return true;
     }
 
@@ -2777,7 +2814,8 @@ public sealed class TargetSchedulerCatalogWriter
     private sealed record PlanningMaps(
         IReadOnlyDictionary<long, long> Projects,
         IReadOnlyDictionary<long, long> Targets,
-        IReadOnlyDictionary<long, long> ExposurePlans);
+        IReadOnlyDictionary<long, long> ExposurePlans,
+        IReadOnlyDictionary<long, string> PlacedProjects);
 
     private sealed record GuidDestination(
         long Id,
